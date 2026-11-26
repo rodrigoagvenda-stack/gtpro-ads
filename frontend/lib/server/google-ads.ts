@@ -715,11 +715,14 @@ export async function toggleGoogleCampaign(tenantId: string, campaignId: string,
   return { ok: true, adGroups: adGroups.length, ads: adResourceNames.length }
 }
 
-export async function updateGoogleCampaignBudget(tenantId: string, budgetId: string, amountMicros: number) {
+// budgetResourceName já vem completo (ex: "customers/123/campaignBudgets/456"), igual o
+// campo budget_resource_name devolvido por getGoogleCampaigns — NÃO reembrulhar com
+// customers/.../campaignBudgets/ de novo, senão duplica o prefixo e vira RESOURCE_NAME_MALFORMED.
+export async function updateGoogleCampaignBudget(tenantId: string, budgetResourceName: string, amountMicros: number) {
   const { accessToken, conn } = await getTokens(tenantId)
   return gadsPost(
     `/customers/${conn.customer_id}/campaignBudgets:mutate`,
-    { operations: [{ update: { resourceName: `customers/${conn.customer_id}/campaignBudgets/${budgetId}`, amountMicros }, updateMask: "amount_micros" }] },
+    { operations: [{ update: { resourceName: budgetResourceName, amountMicros }, updateMask: "amount_micros" }] },
     accessToken,
     conn.manager_customer_id,
   )
