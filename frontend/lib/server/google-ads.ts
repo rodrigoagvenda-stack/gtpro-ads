@@ -288,6 +288,52 @@ export async function createGoogleCampaign(tenantId: string, params: {
   }
 }
 
+// ─── Segmentação geográfica ────────────────────────────────────────────────────
+// A API do Google Ads TEM endpoint de escrita pra isso (campaignCriteria:mutate com
+// location.geoTargetConstant) — documentado oficialmente. Não é limitação da API,
+// era só uma função que ainda não existia aqui.
+
+// GeoTargetConstantService.SuggestGeoTargetConstants — não é uma busca comum (GAQL),
+// é um RPC dedicado que recebe nomes de lugar e devolve os geo_target_constant que
+// batem. Precisa rodar antes de criar o critério: o nome em texto livre não é aceito
+// direto na criação, só o resource_name do geo_target_constant.
+export async function searchGoogleGeoLocations(tenantId: string, query: string, countryCode = "BR") {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const data = await gadsPost(
+    `/geoTargetConstants:suggest`,
+    { locationNames: { names: [query] }, locale: "pt-BR", countryCode },
+    accessToken, conn.manager_customer_id,
+  )
+  return (data.geoTargetConstantSuggestions ?? []).map((s: any) => ({
+    resourceName: s.geoTargetConstant?.resourceName,
+    name:         s.geoTargetConstant?.name,
+    countryCode:  s.geoTargetConstant?.countryCode,
+    targetType:   s.geoTargetConstant?.targetType,
+    reach:        s.reach ? Number(s.reach) : null,
+  })).filter((r: any) => r.resourceName)
+}
+
+export async function addCampaignLocations(tenantId: string, params: {
+  campaignResourceName: string
+  locations: { resourceName: string; negative?: boolean }[]
+}) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const operations = params.locations.map(loc => ({
+    create: {
+      campaign: params.campaignResourceName,
+      location: { geoTargetConstant: loc.resourceName },
+      negative: !!loc.negative,
+    },
+  }))
+  const customerId = params.campaignResourceName.split("/")[1]
+  const res = await gadsPost(
+    `/customers/${customerId}/campaignCriteria:mutate`,
+    { operations },
+    accessToken, conn.manager_customer_id,
+  )
+  return { created: res.results?.length ?? 0, resourceNames: (res.results ?? []).map((r: any) => r.resourceName) }
+}
+
 // ─── Ad Groups ────────────────────────────────────────────────────────────────
 
 export async function createAdGroup(tenantId: string, params: {

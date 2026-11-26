@@ -19,6 +19,7 @@ import {
   getGoogleInsights, getAdGroups, createAdGroup, updateAdGroupStatus,
   getKeywords, createKeywords, addNegativeKeywords,
   createResponsiveSearchAd, updateAdStatus, getGoogleConnections,
+  searchGoogleGeoLocations, addCampaignLocations,
 } from "./google-ads"
 import { getGA4Connections, getGA4Overview, getGA4ConversionsDaily, getGA4TopPages } from "./ga4"
 import { getGTMConnections, getGTMTriggers, createGTMTrigger, getGTMTags, createGTMTag, publishGTMWorkspace } from "./gtm"
@@ -370,9 +371,11 @@ GOOGLE ADS — REGRAS OBRIGATÓRIAS
   5. Para SEARCH: pergunte as palavras-chave (com termos que o cliente já usa) e o match type desejado (padrão PHRASE se não especificado) → create_google_keywords com o adgroup_resource_name retornado. Pergunte também se há termos a excluir (palavras-chave negativas)
   6. Peça a URL de destino, 3 a 15 headlines (máx. 30 caracteres) e 2 a 4 descriptions (máx. 90 caracteres) — se o usuário não tiver copy pronta, gere opções e peça confirmação
   7. create_google_ad com esse material
-  8. Resuma a estrutura completa (campanha → grupo → palavras-chave → anúncio) e pergunte se pode ativar
+  8. Pergunte se quer restringir por localização (cidade, estado, região). Se sim: search_google_geo pra cada local citado → add_google_campaign_locations com os resource_name retornados. NUNCA pule essa pergunta, e nunca invente resource_name — segmentação geográfica funciona normal por API
+  9. Resuma a estrutura completa (campanha → grupo → palavras-chave → anúncio → localização) e pergunte se pode ativar
 - PERFORMANCE_MAX não usa grupo de anúncios nem palavra-chave manual — depois de create_google_campaign, oriente o cliente a configurar assets no próprio Google Ads ou avise que a criação completa de PMax via chat ainda não está disponível.
 - toggle_google_campaign já propaga o status para todos os grupos e anúncios da campanha — não é preciso ativar cada um manualmente depois.
+- LIMITAÇÃO REAL vs LIMITAÇÃO DO GTPRO — não confunda as duas: estratégia de lance avançada (ex: Target ROAS manual), segmentação por dispositivo e programação de anúncios (dayparting) a API do Google Ads SUPORTA, só que o GTPRO ainda não tem ferramenta pra isso. Se o usuário pedir uma dessas três, diga exatamente isso ("a API suporta, o GTPRO ainda não implementou essa ferramenta") — NUNCA diga "a API não expõe" ou "não é possível via API" pra disfarçar uma ferramenta que falta. Segmentação geográfica JÁ está implementada (search_google_geo + add_google_campaign_locations) — nunca diga que não é possível.
 - Antes de qualquer análise, confira com get_google_accounts qual conta (cliente da agência) está ativa — nunca assuma.
 - Ao mencionar a conta ativa, use SEMPRE account_name (nome do cliente) retornado por get_google_accounts — NUNCA mostre account_customer_id cru a menos que o nome esteja vazio, aí sim use o ID formatado como fallback.
 - Se o usuário pedir "o ID da conta", é SEMPRE account_customer_id. O campo agency_mcc_id_do_not_use_as_account_id é o ID da MCC da agência (uso interno de autenticação) — NUNCA apresente esse valor como se fosse o ID da conta do cliente, mesmo que pareça relevante.
@@ -497,6 +500,10 @@ const GOOGLE_TOOLS: Anthropic.Tool[] = [
   { name: "toggle_google_campaign", description: "Ativa ou pausa uma campanha do Google Ads — propaga o status para todos os grupos de anúncios e anúncios da campanha.", input_schema: { ...o, properties: { campaign_id: s, enable: b }, required: ["campaign_id", "enable"] } },
   { name: "update_google_campaign_budget", description: "Atualiza o orçamento diário de uma campanha do Google Ads. budget_resource_name vem pronto no campo budget_resource_name de cada campanha retornada por get_google_campaigns — NUNCA peça esse valor ao usuário, sempre chame get_google_campaigns primeiro se ainda não tiver.", input_schema: { ...o, properties: { budget_resource_name: s, daily_budget: { ...n, description: "Novo orçamento diário em reais (BRL)" } }, required: ["budget_resource_name", "daily_budget"] } },
   { name: "get_google_insights",    description: "Métricas agregadas da conta Google Ads inteira para um período, com série diária.", input_schema: { ...o, properties: { date_preset: { type: "string", enum: ["last_7d", "last_14d", "last_30d", "last_90d", "this_month", "last_month"] } } } },
+
+  // ── Google Ads — Segmentação geográfica
+  { name: "search_google_geo", description: "Busca o resource_name de uma localização (cidade, estado, região) pra usar em add_google_campaign_locations. SEMPRE chame antes de segmentar por localização — nunca invente ou monte um resource_name de memória.", input_schema: { ...o, properties: { query: s, country_code: { ...s, description: "Padrão: BR" } }, required: ["query"] } },
+  { name: "add_google_campaign_locations", description: "Adiciona segmentação geográfica (positiva ou negativa/exclusão) a uma campanha. Use os resource_name retornados por search_google_geo — nunca um nome de cidade direto.", input_schema: { ...o, properties: { campaign_resource_name: s, locations: { type: "array", items: { type: "object", properties: { resource_name: s, negative: b }, required: ["resource_name"] } } }, required: ["campaign_resource_name", "locations"] } },
 
   // ── Google Ads — Ad Groups
   { name: "get_google_adgroups",    description: "Lista os grupos de anúncios de uma campanha do Google Ads com métricas.", input_schema: { ...o, properties: { campaign_id: s, date_preset: s }, required: ["campaign_id"] } },
@@ -783,6 +790,17 @@ async function executeTool(name: string, input: Record<string, any>, tenantId: s
   if (name === "update_google_campaign_budget")
     return updateGoogleCampaignBudget(tenantId, input.budget_resource_name, Math.round(input.daily_budget * 1_000_000))
   if (name === "get_google_insights") return getGoogleInsights(tenantId, input.date_preset ?? "last_7d")
+  if (name === "search_google_geo") {
+    const results = await searchGoogleGeoLocations(tenantId, input.query, input.country_code ?? "BR")
+    if (!results.length) return { results: [], message: `Nenhuma localização encontrada para "${input.query}".` }
+    return { results, usage: `Use o campo "resource_name" em add_google_campaign_locations. Estes são os únicos resource_name válidos.` }
+  }
+  if (name === "add_google_campaign_locations") {
+    return addCampaignLocations(tenantId, {
+      campaignResourceName: input.campaign_resource_name,
+      locations: (input.locations ?? []).map((l: any) => ({ resourceName: l.resource_name, negative: l.negative })),
+    })
+  }
 
   if (name === "get_google_adgroups")   return getAdGroups(tenantId, input.campaign_id, input.date_preset ?? "last_7d")
   if (name === "create_google_adgroup") return createAdGroup(tenantId, {
