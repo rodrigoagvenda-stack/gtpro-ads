@@ -583,6 +583,48 @@ export async function getGoogleConnections(tenantId: string) {
   return data ?? []
 }
 
+// Reaproveita o refresh token já salvo pra redescobrir contas novas sob o mesmo MCC — sem
+// isso, qualquer cliente novo adicionado no Google Ads só aparecia refazendo o OAuth do zero.
+// NUNCA usa a mesma lógica de saveGoogleConnections (que reseta is_active pra sempre a
+// primeira conta) — aqui só insere o que for novo, sem mexer na conta ativa atual.
+export async function syncGoogleConnections(tenantId: string) {
+  const supabase = createServiceClient()
+  const { data: existing } = await supabase
+    .from("google_connections")
+    .select("customer_id, refresh_token_encrypted, manager_customer_id")
+    .eq("tenant_id", tenantId)
+    .eq("active", true)
+    .order("created_at", { ascending: true })
+
+  if (!existing?.length) throw new Error("Nenhuma conta Google Ads conectada ainda. Conecte via OAuth primeiro.")
+
+  const managerCustomerId = existing[0].manager_customer_id
+  if (!managerCustomerId) throw new Error("Conta sem MCC identificado — reconecte via OAuth pra identificar a raiz.")
+
+  const refreshToken = decrypt(existing[0].refresh_token_encrypted)
+  const accessToken   = await refreshGoogleToken(refreshToken)
+
+  const nameMap = await getCustomerClientNames(managerCustomerId, accessToken)
+  const known   = new Set(existing.map(e => e.customer_id))
+  const newOnes = [...nameMap.entries()].filter(([id, info]) => !known.has(id) && !info.isManager)
+
+  if (!newOnes.length) return { added: 0 }
+
+  const rows = newOnes.map(([id, info]) => ({
+    tenant_id:               tenantId,
+    customer_id:             id,
+    customer_name:           info.name || id,
+    currency_code:           info.currencyCode,
+    access_token_encrypted:  encrypt(accessToken),
+    refresh_token_encrypted: encrypt(refreshToken),
+    manager_customer_id:     managerCustomerId,
+    is_active:               false,
+    active:                  true,
+  }))
+  await supabase.from("google_connections").upsert(rows, { onConflict: "tenant_id,customer_id" })
+  return { added: rows.length, accounts: rows.map(r => ({ customer_id: r.customer_id, customer_name: r.customer_name })) }
+}
+
 export async function switchGoogleConnection(tenantId: string, id: string) {
   const supabase = createServiceClient()
   await supabase.from("google_connections").update({ is_active: false }).eq("tenant_id", tenantId)

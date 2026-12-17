@@ -1321,6 +1321,7 @@ function GoogleAdsTab() {
   const [googleMsg, setGoogleMsg]     = useState<{ type: "ok"|"err"|"info"; text: string } | null>(null)
   const [accounts, setAccounts]       = useState<GoogleAccount[]>([])
   const [switchingId, setSwitchingId] = useState<string | null>(null)
+  const [syncing, setSyncing]         = useState(false)
 
   function loadStatus() {
     api.get("/google/status").then((d: any) => {
@@ -1378,6 +1379,15 @@ function GoogleAdsTab() {
       setGoogleMsg({ type: "ok", text: "Conta ativada." })
       loadStatus()
     } catch (e: any) { setGoogleMsg({ type: "err", text: e.message }) } finally { setSwitchingId(null) }
+  }
+
+  async function syncAccounts() {
+    setSyncing(true)
+    try {
+      const result = await api.post("/google/accounts/sync", {})
+      setGoogleMsg({ type: "ok", text: result.added > 0 ? `${result.added} conta(s) nova(s) encontrada(s).` : "Nenhuma conta nova — já está tudo sincronizado." })
+      loadStatus()
+    } catch (e: any) { setGoogleMsg({ type: "err", text: e.message }) } finally { setSyncing(false) }
   }
 
   return (
@@ -1463,8 +1473,16 @@ function GoogleAdsTab() {
       {/* Account list */}
       {accounts.length > 1 && (
         <Card>
-          <h2 className="text-[13px] font-semibold text-zinc-200">Contas conectadas</h2>
-          <p className="text-[12px] text-zinc-600 -mt-3">Selecione qual conta será usada para campanhas e insights.</p>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[13px] font-semibold text-zinc-200">Contas conectadas</h2>
+              <p className="text-[12px] text-zinc-600 mt-0.5">Selecione qual conta será usada para campanhas e insights.</p>
+            </div>
+            <button onClick={syncAccounts} disabled={syncing}
+              className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-zinc-400 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors disabled:opacity-40">
+              {syncing ? <Loader2 size={11} className="animate-spin" /> : <RotateCcw size={11} />} Sincronizar contas
+            </button>
+          </div>
           <div className="space-y-1.5">
             {accounts.map(acc => (
               <div key={acc.id} className={cn("flex items-center gap-3 px-4 py-3 rounded-lg ring-1 transition-colors",
