@@ -545,6 +545,39 @@ export async function updateAdStatus(tenantId: string, adGroupAdResourceName: st
   )
 }
 
+export async function getAdsByCampaign(tenantId: string, campaignId: string) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const query = `
+    SELECT
+      ad_group_ad.ad.resource_name, ad_group_ad.ad.final_urls, ad_group_ad.status,
+      ad_group.id, ad_group.name, campaign.id, campaign.name
+    FROM ad_group_ad
+    WHERE campaign.id = ${campaignId} AND ad_group_ad.status != 'REMOVED'
+  `
+  const data = await gadsPost(`/customers/${conn.customer_id}/googleAds:search`, { query }, accessToken, conn.manager_customer_id)
+  return (data.results ?? []).map((r: any) => ({
+    ad_resource_name: r.adGroupAd?.ad?.resourceName,
+    final_urls:       r.adGroupAd?.ad?.finalUrls ?? [],
+    status:           r.adGroupAd?.status,
+    ad_group_id:      r.adGroup?.id,
+    ad_group_name:    r.adGroup?.name,
+    campaign_id:      r.campaign?.id,
+    campaign_name:    r.campaign?.name,
+  }))
+}
+
+// Troca a URL final de um anúncio já existente. Vai direto em AdService (ads:mutate),
+// não em AdGroupAdService (adGroupAds:mutate) — "ad" é campo imutável dentro de
+// ad_group_ad, então só dá IMMUTABLE_FIELD se tentar atualizar por ali.
+export async function updateAdFinalUrl(tenantId: string, adResourceName: string, finalUrl: string) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  return gadsPost(
+    `/customers/${conn.customer_id}/ads:mutate`,
+    { operations: [{ update: { resourceName: adResourceName, finalUrls: [finalUrl] }, updateMask: "final_urls" }] },
+    accessToken, conn.manager_customer_id,
+  )
+}
+
 export async function saveGoogleConnections(
   tenantId: string,
   accessToken: string,

@@ -16,6 +16,7 @@ import {
 import { getIgAccounts, getIgMediaWithInsights, getFollowerHistory } from "./instagram"
 import {
   getGoogleCampaigns, createGoogleCampaign, toggleGoogleCampaign, updateGoogleCampaignBudget,
+  getAdsByCampaign, updateAdFinalUrl,
   getGoogleInsights, getAdGroups, createAdGroup, updateAdGroupStatus,
   getKeywords, createKeywords, addNegativeKeywords,
   createResponsiveSearchAd, updateAdStatus, getGoogleConnections,
@@ -376,6 +377,7 @@ GOOGLE ADS — REGRAS OBRIGATÓRIAS
 - PERFORMANCE_MAX não usa grupo de anúncios nem palavra-chave manual — depois de create_google_campaign, oriente o cliente a configurar assets no próprio Google Ads ou avise que a criação completa de PMax via chat ainda não está disponível.
 - toggle_google_campaign já propaga o status para todos os grupos e anúncios da campanha — não é preciso ativar cada um manualmente depois.
 - LIMITAÇÃO REAL vs LIMITAÇÃO DO GTPRO — não confunda as duas: estratégia de lance avançada (ex: Target ROAS manual), segmentação por dispositivo e programação de anúncios (dayparting) a API do Google Ads SUPORTA, só que o GTPRO ainda não tem ferramenta pra isso. Se o usuário pedir uma dessas três, diga exatamente isso ("a API suporta, o GTPRO ainda não implementou essa ferramenta") — NUNCA diga "a API não expõe" ou "não é possível via API" pra disfarçar uma ferramenta que falta. Segmentação geográfica JÁ está implementada (search_google_geo + add_google_campaign_locations) — nunca diga que não é possível.
+- TROCAR URL FINAL DE ANÚNCIO JÁ EXISTENTE: use get_google_ads (lista os anúncios da campanha com ad_resource_name e URL atual) e depois update_google_ad_url. NÃO precisa criar anúncio novo nem pausar o antigo — isso é feito direto via AdService, a API aceita update de final_urls num anúncio existente. NUNCA diga que "edição de URL não é feita no nível de campanha, só criando novo anúncio e pausando o antigo" — isso está errado, e se alguém pedir pra trocar a URL de várias campanhas de uma vez, rode get_google_ads pra cada campanha e depois update_google_ad_url pra cada anúncio encontrado, sem perguntar de novo.
 - Antes de qualquer análise, confira com get_google_accounts qual conta (cliente da agência) está ativa — nunca assuma.
 - Ao mencionar a conta ativa, use SEMPRE account_name (nome do cliente) retornado por get_google_accounts — NUNCA mostre account_customer_id cru a menos que o nome esteja vazio, aí sim use o ID formatado como fallback.
 - Se o usuário pedir "o ID da conta", é SEMPRE account_customer_id. O campo agency_mcc_id_do_not_use_as_account_id é o ID da MCC da agência (uso interno de autenticação) — NUNCA apresente esse valor como se fosse o ID da conta do cliente, mesmo que pareça relevante.
@@ -518,6 +520,8 @@ const GOOGLE_TOOLS: Anthropic.Tool[] = [
   // ── Google Ads — Ads
   { name: "create_google_ad", description: "Cria um Responsive Search Ad (RSA) num grupo de anúncios. Exige 3–15 headlines (máx. 30 caracteres cada) e 2–4 descriptions (máx. 90 caracteres cada). Sempre criado como PAUSED.", input_schema: { ...o, properties: { adgroup_resource_name: s, headlines: { type: "array", items: s }, descriptions: { type: "array", items: s }, final_url: s, path1: s, path2: s }, required: ["adgroup_resource_name", "headlines", "descriptions", "final_url"] } },
   { name: "toggle_google_ad", description: "Ativa ou pausa um anúncio do Google Ads.", input_schema: { ...o, properties: { ad_resource_name: s, enable: b }, required: ["ad_resource_name", "enable"] } },
+  { name: "get_google_ads", description: "Lista os anúncios de uma campanha do Google Ads com o ad_resource_name e a URL final atual de cada um. Use antes de update_google_ad_url pra achar o ad_resource_name certo.", input_schema: { ...o, properties: { campaign_id: s }, required: ["campaign_id"] } },
+  { name: "update_google_ad_url", description: "Troca a URL final de um anúncio do Google Ads JÁ EXISTENTE, sem precisar criar um anúncio novo nem pausar o antigo — a API do Google Ads suporta edição direta de final_urls via AdService. Use ad_resource_name retornado por get_google_ads.", input_schema: { ...o, properties: { ad_resource_name: s, final_url: s }, required: ["ad_resource_name", "final_url"] } },
 
   // ── Google Analytics 4 (leitura)
   { name: "get_ga4_properties", description: "Lista as propriedades GA4 conectadas e qual está ativa.", input_schema: { ...o, properties: {} } },
@@ -831,6 +835,8 @@ async function executeTool(name: string, input: Record<string, any>, tenantId: s
   })
   if (name === "toggle_google_ad")
     return updateAdStatus(tenantId, input.ad_resource_name, input.enable ? "ENABLED" : "PAUSED")
+  if (name === "get_google_ads") return getAdsByCampaign(tenantId, input.campaign_id)
+  if (name === "update_google_ad_url") return updateAdFinalUrl(tenantId, input.ad_resource_name, input.final_url)
 
   if (name === "get_ga4_properties") {
     const rows = await getGA4Connections(tenantId)
