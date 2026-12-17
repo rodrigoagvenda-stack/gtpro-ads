@@ -861,6 +861,211 @@ export async function getGoogleInsights(tenantId: string, datePreset = "last_7d"
   }
 }
 
+// ─── Ajuste de lance por idade ─────────────────────────────────────────────────
+// Suportado pela API via AdGroupCriterionService (ageRange + bidModifier). Não
+// precisa saber o ID do criterio de antemão — a API resolve pelo enum de tipo.
+// Se o criterio de idade já existir no grupo (criado automaticamente), precisa
+// UPDATE; se não existir ainda, precisa CREATE — por isso lista antes de decidir.
+
+const AGE_RANGE_TYPES = [
+  "AGE_RANGE_18_24", "AGE_RANGE_25_34", "AGE_RANGE_35_44",
+  "AGE_RANGE_45_54", "AGE_RANGE_55_64", "AGE_RANGE_65_UP", "AGE_RANGE_UNDETERMINED",
+] as const
+
+export async function getAgeRangeCriteria(tenantId: string, adGroupId: string) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const query = `
+    SELECT ad_group_criterion.resource_name, ad_group_criterion.age_range.type, ad_group_criterion.bid_modifier
+    FROM ad_group_criterion
+    WHERE ad_group.id = ${adGroupId} AND ad_group_criterion.type = 'AGE_RANGE'
+  `
+  const data = await gadsPost(`/customers/${conn.customer_id}/googleAds:search`, { query }, accessToken, conn.manager_customer_id)
+  return (data.results ?? []).map((r: any) => ({
+    resourceName: r.adGroupCriterion?.resourceName,
+    age_range:    r.adGroupCriterion?.ageRange?.type,
+    bid_modifier: r.adGroupCriterion?.bidModifier ?? 1.0,
+  }))
+}
+
+export async function setAgeRangeBidModifier(tenantId: string, adGroupResourceName: string, ageRangeType: typeof AGE_RANGE_TYPES[number], bidModifier: number) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const adGroupId = adGroupResourceName.split("/").pop()!
+  const existing = await getAgeRangeCriteria(tenantId, adGroupId)
+  const match = existing.find((c: { age_range: string | undefined }) => c.age_range === ageRangeType)
+
+  if (match) {
+    return gadsPost(
+      `/customers/${conn.customer_id}/adGroupCriteria:mutate`,
+      { operations: [{ update: { resourceName: match.resourceName, bidModifier }, updateMask: "bid_modifier" }] },
+      accessToken, conn.manager_customer_id,
+    )
+  }
+  return gadsPost(
+    `/customers/${conn.customer_id}/adGroupCriteria:mutate`,
+    { operations: [{ create: { adGroup: adGroupResourceName, ageRange: { type: ageRangeType }, bidModifier } }] },
+    accessToken, conn.manager_customer_id,
+  )
+}
+
+// ─── Recursos da conta (assets) ─────────────────────────────────────────────────
+// Sitelink, frase de destaque (callout) e snippet estruturado, vinculados no
+// nível da conta (CustomerAsset) — aparecem em todas as campanhas elegíveis.
+
+export async function createSitelinkAsset(tenantId: string, params: { linkText: string; finalUrl: string; description1?: string; description2?: string }) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const sitelinkAsset: Record<string, any> = { linkText: params.linkText, finalUrls: [params.finalUrl] }
+  if (params.description1) sitelinkAsset.description1 = params.description1
+  if (params.description2) sitelinkAsset.description2 = params.description2
+  const res = await gadsPost(
+    `/customers/${conn.customer_id}/assets:mutate`,
+    { operations: [{ create: { sitelinkAsset } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  const assetRn = res.results?.[0]?.resourceName
+  await gadsPost(
+    `/customers/${conn.customer_id}/customerAssets:mutate`,
+    { operations: [{ create: { asset: assetRn, fieldType: "SITELINK" } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  return { resourceName: assetRn }
+}
+
+export async function createCalloutAsset(tenantId: string, calloutText: string) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const res = await gadsPost(
+    `/customers/${conn.customer_id}/assets:mutate`,
+    { operations: [{ create: { calloutAsset: { calloutText } } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  const assetRn = res.results?.[0]?.resourceName
+  await gadsPost(
+    `/customers/${conn.customer_id}/customerAssets:mutate`,
+    { operations: [{ create: { asset: assetRn, fieldType: "CALLOUT" } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  return { resourceName: assetRn }
+}
+
+export async function createStructuredSnippetAsset(tenantId: string, header: string, values: string[]) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const res = await gadsPost(
+    `/customers/${conn.customer_id}/assets:mutate`,
+    { operations: [{ create: { structuredSnippetAsset: { header, values } } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  const assetRn = res.results?.[0]?.resourceName
+  await gadsPost(
+    `/customers/${conn.customer_id}/customerAssets:mutate`,
+    { operations: [{ create: { asset: assetRn, fieldType: "STRUCTURED_SNIPPET" } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  return { resourceName: assetRn }
+}
+
+export async function createCallAsset(tenantId: string, countryCode: string, phoneNumber: string) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const res = await gadsPost(
+    `/customers/${conn.customer_id}/assets:mutate`,
+    { operations: [{ create: { callAsset: { countryCode, phoneNumber } } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  const assetRn = res.results?.[0]?.resourceName
+  await gadsPost(
+    `/customers/${conn.customer_id}/customerAssets:mutate`,
+    { operations: [{ create: { asset: assetRn, fieldType: "CALL" } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  return { resourceName: assetRn }
+}
+
+// ─── Recomendações: aplicar automaticamente (ligar/desligar) ──────────────────
+// RecommendationSubscriptionService — assinatura por tipo de recomendação, só
+// ENABLED ou PAUSED (não dá pra deletar, só pausar).
+
+export async function setRecommendationAutoApply(tenantId: string, recommendationType: string, enabled: boolean) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const resourceName = `customers/${conn.customer_id}/recommendationSubscriptions/${recommendationType}`
+  return gadsPost(
+    `/customers/${conn.customer_id}/recommendationSubscriptions:mutateRecommendationSubscription`,
+    {
+      operations: [{
+        update: { resourceName, status: enabled ? "ENABLED" : "PAUSED" },
+        updateMask: "status",
+      }],
+    },
+    accessToken, conn.manager_customer_id,
+  )
+}
+
+// ─── Segmentação por local: Presença vs Presença ou interesse ─────────────────
+
+export async function setCampaignGeoTargetType(tenantId: string, campaignResourceName: string, positive: "PRESENCE" | "PRESENCE_OR_INTEREST") {
+  const { accessToken, conn } = await getTokens(tenantId)
+  return gadsPost(
+    `/customers/${conn.customer_id}/campaigns:mutate`,
+    {
+      operations: [{
+        update: { resourceName: campaignResourceName, geoTargetTypeSetting: { positiveGeoTargetType: positive } },
+        updateMask: "geo_target_type_setting.positive_geo_target_type",
+      }],
+    },
+    accessToken, conn.manager_customer_id,
+  )
+}
+
+// ─── Parceiros de pesquisa / Rede de Display (ligar/desligar) ─────────────────
+
+export async function setCampaignNetworkSettings(tenantId: string, campaignResourceName: string, params: { searchPartners?: boolean; contentNetwork?: boolean }) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const networkSettings: Record<string, any> = {}
+  const maskFields: string[] = []
+  if (params.searchPartners !== undefined) {
+    networkSettings.targetSearchNetwork = params.searchPartners
+    maskFields.push("network_settings.target_search_network")
+  }
+  if (params.contentNetwork !== undefined) {
+    networkSettings.targetContentNetwork = params.contentNetwork
+    maskFields.push("network_settings.target_content_network")
+  }
+  return gadsPost(
+    `/customers/${conn.customer_id}/campaigns:mutate`,
+    { operations: [{ update: { resourceName: campaignResourceName, networkSettings }, updateMask: maskFields.join(",") }] },
+    accessToken, conn.manager_customer_id,
+  )
+}
+
+// ─── Anúncios políticos na UE (declaração em campanha já existente) ───────────
+
+export async function updateCampaignEuPoliticalAdvertising(tenantId: string, campaignResourceName: string, contains: boolean) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  return gadsPost(
+    `/customers/${conn.customer_id}/campaigns:mutate`,
+    {
+      operations: [{
+        update: {
+          resourceName: campaignResourceName,
+          containsEuPoliticalAdvertising: contains ? "CONTAINS_EU_POLITICAL_ADVERTISING" : "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING",
+        },
+        updateMask: "contains_eu_political_advertising",
+      }],
+    },
+    accessToken, conn.manager_customer_id,
+  )
+}
+
+// ─── Estratégia de lance: Maximizar cliques com teto de CPC ───────────────────
+
+export async function setCampaignMaximizeClicks(tenantId: string, campaignResourceName: string, cpcCeilingReais?: number) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const targetSpend: Record<string, any> = {}
+  if (cpcCeilingReais) targetSpend.cpcBidCeilingMicros = Math.round(cpcCeilingReais * 1_000_000)
+  return gadsPost(
+    `/customers/${conn.customer_id}/campaigns:mutate`,
+    { operations: [{ update: { resourceName: campaignResourceName, targetSpend }, updateMask: "target_spend" }] },
+    accessToken, conn.manager_customer_id,
+  )
+}
+
 // ─── Alerts check ─────────────────────────────────────────────────────────────
 
 export async function checkGoogleAlerts(tenantId: string) {

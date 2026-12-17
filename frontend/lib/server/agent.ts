@@ -21,6 +21,9 @@ import {
   getKeywords, createKeywords, addNegativeKeywords,
   createResponsiveSearchAd, updateAdStatus, getGoogleConnections,
   searchGoogleGeoLocations, addCampaignLocations,
+  setAgeRangeBidModifier, createSitelinkAsset, createCalloutAsset, createStructuredSnippetAsset, createCallAsset,
+  setRecommendationAutoApply, setCampaignGeoTargetType, setCampaignNetworkSettings,
+  updateCampaignEuPoliticalAdvertising, setCampaignMaximizeClicks,
 } from "./google-ads"
 import { getGA4Connections, getGA4Overview, getGA4ConversionsDaily, getGA4TopPages } from "./ga4"
 import { getGTMConnections, getGTMTriggers, createGTMTrigger, getGTMTags, createGTMTag, publishGTMWorkspace } from "./gtm"
@@ -377,6 +380,7 @@ GOOGLE ADS — REGRAS OBRIGATÓRIAS
 - PERFORMANCE_MAX não usa grupo de anúncios nem palavra-chave manual — depois de create_google_campaign, oriente o cliente a configurar assets no próprio Google Ads ou avise que a criação completa de PMax via chat ainda não está disponível.
 - toggle_google_campaign já propaga o status para todos os grupos e anúncios da campanha — não é preciso ativar cada um manualmente depois.
 - LIMITAÇÃO REAL vs LIMITAÇÃO DO GTPRO — não confunda as duas: estratégia de lance avançada (ex: Target ROAS manual), segmentação por dispositivo e programação de anúncios (dayparting) a API do Google Ads SUPORTA, só que o GTPRO ainda não tem ferramenta pra isso. Se o usuário pedir uma dessas três, diga exatamente isso ("a API suporta, o GTPRO ainda não implementou essa ferramenta") — NUNCA diga "a API não expõe" ou "não é possível via API" pra disfarçar uma ferramenta que falta. Segmentação geográfica JÁ está implementada (search_google_geo + add_google_campaign_locations) — nunca diga que não é possível.
+- JÁ IMPLEMENTADO (não diga mais que falta ferramenta pra isso): ajuste de lance por faixa etária (set_google_age_range_bid), sitelinks/frases/snippets/ligação (create_google_sitelink, create_google_callout, create_google_structured_snippet, create_google_call_asset), aplicar recomendações automaticamente ligar/desligar (set_google_recommendation_auto_apply), segmentação por local Presença/Presença-ou-interesse (set_google_geo_target_type), Parceiros de Pesquisa e Rede de Display ligar/desligar (set_google_network_settings), declaração de anúncio político da UE em campanha existente (set_google_eu_political_advertising), estratégia Maximizar Cliques com teto de CPC (set_google_maximize_clicks).
 - TROCAR URL FINAL DE ANÚNCIO JÁ EXISTENTE: use get_google_ads (lista os anúncios da campanha com ad_resource_name e URL atual) e depois update_google_ad_url. NÃO precisa criar anúncio novo nem pausar o antigo — isso é feito direto via AdService, a API aceita update de final_urls num anúncio existente. NUNCA diga que "edição de URL não é feita no nível de campanha, só criando novo anúncio e pausando o antigo" — isso está errado, e se alguém pedir pra trocar a URL de várias campanhas de uma vez, rode get_google_ads pra cada campanha e depois update_google_ad_url pra cada anúncio encontrado, sem perguntar de novo.
 - Antes de qualquer análise, confira com get_google_accounts qual conta (cliente da agência) está ativa — nunca assuma.
 - Ao mencionar a conta ativa, use SEMPRE account_name (nome do cliente) retornado por get_google_accounts — NUNCA mostre account_customer_id cru a menos que o nome esteja vazio, aí sim use o ID formatado como fallback.
@@ -522,6 +526,18 @@ const GOOGLE_TOOLS: Anthropic.Tool[] = [
   { name: "toggle_google_ad", description: "Ativa ou pausa um anúncio do Google Ads.", input_schema: { ...o, properties: { ad_resource_name: s, enable: b }, required: ["ad_resource_name", "enable"] } },
   { name: "get_google_ads", description: "Lista os anúncios de uma campanha do Google Ads com o ad_resource_name e a URL final atual de cada um. Use antes de update_google_ad_url pra achar o ad_resource_name certo.", input_schema: { ...o, properties: { campaign_id: s }, required: ["campaign_id"] } },
   { name: "update_google_ad_url", description: "Troca a URL final de um anúncio do Google Ads JÁ EXISTENTE, sem precisar criar um anúncio novo nem pausar o antigo — a API do Google Ads suporta edição direta de final_urls via AdService. Use ad_resource_name retornado por get_google_ads.", input_schema: { ...o, properties: { ad_resource_name: s, final_url: s }, required: ["ad_resource_name", "final_url"] } },
+
+  // ── Google Ads — Lance por faixa etária, recursos, recomendações, segmentação avançada
+  { name: "set_google_age_range_bid", description: "Ajusta o modificador de lance (bid_modifier) por faixa etária num grupo de anúncios. bid_modifier 1.0 = sem ajuste, 1.2 = +20%, 0.8 = -20%.", input_schema: { ...o, properties: { adgroup_resource_name: s, age_range: { type: "string", enum: ["AGE_RANGE_18_24", "AGE_RANGE_25_34", "AGE_RANGE_35_44", "AGE_RANGE_45_54", "AGE_RANGE_55_64", "AGE_RANGE_65_UP", "AGE_RANGE_UNDETERMINED"] }, bid_modifier: n }, required: ["adgroup_resource_name", "age_range", "bid_modifier"] } },
+  { name: "create_google_sitelink", description: "Cria um sitelink (link extra abaixo do anúncio) no nível da conta — aparece em todas as campanhas elegíveis.", input_schema: { ...o, properties: { link_text: s, final_url: s, description1: s, description2: s }, required: ["link_text", "final_url"] } },
+  { name: "create_google_callout", description: "Cria uma frase de destaque (callout) no nível da conta — texto curto de reforço (ex: 'Entrega grátis', 'Atendimento 24h').", input_schema: { ...o, properties: { callout_text: s }, required: ["callout_text"] } },
+  { name: "create_google_structured_snippet", description: "Cria um snippet estruturado no nível da conta (ex: header 'Marcas' com values ['Nike','Adidas']).", input_schema: { ...o, properties: { header: s, values: { type: "array", items: s } }, required: ["header", "values"] } },
+  { name: "create_google_call_asset", description: "Cria uma extensão de ligação (número de telefone clicável) no nível da conta.", input_schema: { ...o, properties: { country_code: s, phone_number: s }, required: ["country_code", "phone_number"] } },
+  { name: "set_google_recommendation_auto_apply", description: "Liga ou desliga a aplicação automática de recomendações de um tipo específico (ex: 'FORECASTING_CAMPAIGN_BUDGET', 'KEYWORD'). Peça ao usuário o tipo exato se não tiver certeza.", input_schema: { ...o, properties: { recommendation_type: s, enable: b }, required: ["recommendation_type", "enable"] } },
+  { name: "set_google_geo_target_type", description: "Define o tipo de segmentação por local de uma campanha: PRESENCE (só pessoas presentes no local) ou PRESENCE_OR_INTEREST (presentes ou interessadas no local).", input_schema: { ...o, properties: { campaign_resource_name: s, positive_geo_target_type: { type: "string", enum: ["PRESENCE", "PRESENCE_OR_INTEREST"] } }, required: ["campaign_resource_name", "positive_geo_target_type"] } },
+  { name: "set_google_network_settings", description: "Liga ou desliga Parceiros de Pesquisa (search_partners) e/ou Rede de Display (content_network) de uma campanha SEARCH.", input_schema: { ...o, properties: { campaign_resource_name: s, search_partners: b, content_network: b }, required: ["campaign_resource_name"] } },
+  { name: "set_google_eu_political_advertising", description: "Atualiza a declaração de anúncio político da UE numa campanha JÁ EXISTENTE. Clientes do GTPRO nunca fazem anúncio político — só use contains=true se o usuário pedir explicitamente.", input_schema: { ...o, properties: { campaign_resource_name: s, contains: b }, required: ["campaign_resource_name", "contains"] } },
+  { name: "set_google_maximize_clicks", description: "Muda a estratégia de lance de uma campanha pra 'Maximizar cliques', com teto de CPC opcional em reais.", input_schema: { ...o, properties: { campaign_resource_name: s, cpc_ceiling: n }, required: ["campaign_resource_name"] } },
 
   // ── Google Analytics 4 (leitura)
   { name: "get_ga4_properties", description: "Lista as propriedades GA4 conectadas e qual está ativa.", input_schema: { ...o, properties: {} } },
@@ -837,6 +853,23 @@ async function executeTool(name: string, input: Record<string, any>, tenantId: s
     return updateAdStatus(tenantId, input.ad_resource_name, input.enable ? "ENABLED" : "PAUSED")
   if (name === "get_google_ads") return getAdsByCampaign(tenantId, input.campaign_id)
   if (name === "update_google_ad_url") return updateAdFinalUrl(tenantId, input.ad_resource_name, input.final_url)
+  if (name === "set_google_age_range_bid")
+    return setAgeRangeBidModifier(tenantId, input.adgroup_resource_name, input.age_range, input.bid_modifier)
+  if (name === "create_google_sitelink")
+    return createSitelinkAsset(tenantId, { linkText: input.link_text, finalUrl: input.final_url, description1: input.description1, description2: input.description2 })
+  if (name === "create_google_callout") return createCalloutAsset(tenantId, input.callout_text)
+  if (name === "create_google_structured_snippet") return createStructuredSnippetAsset(tenantId, input.header, input.values ?? [])
+  if (name === "create_google_call_asset") return createCallAsset(tenantId, input.country_code, input.phone_number)
+  if (name === "set_google_recommendation_auto_apply")
+    return setRecommendationAutoApply(tenantId, input.recommendation_type, !!input.enable)
+  if (name === "set_google_geo_target_type")
+    return setCampaignGeoTargetType(tenantId, input.campaign_resource_name, input.positive_geo_target_type)
+  if (name === "set_google_network_settings")
+    return setCampaignNetworkSettings(tenantId, input.campaign_resource_name, { searchPartners: input.search_partners, contentNetwork: input.content_network })
+  if (name === "set_google_eu_political_advertising")
+    return updateCampaignEuPoliticalAdvertising(tenantId, input.campaign_resource_name, !!input.contains)
+  if (name === "set_google_maximize_clicks")
+    return setCampaignMaximizeClicks(tenantId, input.campaign_resource_name, input.cpc_ceiling)
 
   if (name === "get_ga4_properties") {
     const rows = await getGA4Connections(tenantId)
