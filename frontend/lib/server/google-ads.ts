@@ -913,12 +913,14 @@ export async function setAgeRangeBidModifier(tenantId: string, adGroupResourceNa
 
 export async function createSitelinkAsset(tenantId: string, params: { linkText: string; finalUrl: string; description1?: string; description2?: string }) {
   const { accessToken, conn } = await getTokens(tenantId)
-  const sitelinkAsset: Record<string, any> = { linkText: params.linkText, finalUrls: [params.finalUrl] }
+  const sitelinkAsset: Record<string, any> = { linkText: params.linkText }
   if (params.description1) sitelinkAsset.description1 = params.description1
   if (params.description2) sitelinkAsset.description2 = params.description2
+  // final_urls é campo do recurso Asset (nível de cima), não de dentro de sitelinkAsset —
+  // mandar ali dá "Invalid JSON payload received. Unknown name 'finalUrls'".
   const res = await gadsPost(
     `/customers/${conn.customer_id}/assets:mutate`,
-    { operations: [{ create: { sitelinkAsset } }] },
+    { operations: [{ create: { finalUrls: [params.finalUrl], sitelinkAsset } }] },
     accessToken, conn.manager_customer_id,
   )
   const assetRn = res.results?.[0]?.resourceName
