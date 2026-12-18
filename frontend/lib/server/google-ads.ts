@@ -1017,13 +1017,16 @@ export async function createImageAsset(tenantId: string, params: { imageUrl: str
 
 export async function getRecommendationSubscriptions(tenantId: string) {
   const { accessToken, conn } = await getTokens(tenantId)
+  // O campo é "type" (não "recommendation_type") — o tipo também já vem embutido no
+  // resource_name (customers/{id}/recommendationSubscriptions/{type}), mas a API rejeita
+  // com UNRECOGNIZED_FIELD se pedir "recommendation_subscription.recommendation_type".
   const query = `
-    SELECT recommendation_subscription.recommendation_type, recommendation_subscription.status
+    SELECT recommendation_subscription.resource_name, recommendation_subscription.type, recommendation_subscription.status
     FROM recommendation_subscription
   `
   const data = await gadsPost(`/customers/${conn.customer_id}/googleAds:search`, { query }, accessToken, conn.manager_customer_id)
   return (data.results ?? []).map((r: any) => ({
-    recommendation_type: r.recommendationSubscription?.recommendationType,
+    recommendation_type: r.recommendationSubscription?.type,
     status:              r.recommendationSubscription?.status,
   }))
 }
@@ -1108,10 +1111,15 @@ export async function updateCampaignEuPoliticalAdvertising(tenantId: string, cam
 export async function setCampaignMaximizeClicks(tenantId: string, campaignResourceName: string, cpcCeilingReais?: number) {
   const { accessToken, conn } = await getTokens(tenantId)
   const targetSpend: Record<string, any> = {}
+  // target_spend tem subcampos definidos — mandar updateMask "target_spend" (sem apontar o
+  // subcampo) dá FIELD_HAS_SUBFIELDS. Precisa apontar o campo folha explicitamente.
+  const updateMask = cpcCeilingReais
+    ? "target_spend.cpc_bid_ceiling_micros"
+    : "target_spend.target_spend_micros"
   if (cpcCeilingReais) targetSpend.cpcBidCeilingMicros = Math.round(cpcCeilingReais * 1_000_000)
   return gadsPost(
     `/customers/${conn.customer_id}/campaigns:mutate`,
-    { operations: [{ update: { resourceName: campaignResourceName, targetSpend }, updateMask: "target_spend" }] },
+    { operations: [{ update: { resourceName: campaignResourceName, targetSpend }, updateMask }] },
     accessToken, conn.manager_customer_id,
   )
 }
