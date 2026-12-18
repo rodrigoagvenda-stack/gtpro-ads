@@ -344,6 +344,13 @@ function renderMd(text: string) {
         <span className="leading-relaxed">{inlineMd(line.replace(/^\d+\.\s/, ""))}</span>
       </div>
     )
+    const imgMatch = line.match(/^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/)
+    if (imgMatch) return (
+      <div key={i} className="my-2">
+        <img src={imgMatch[2]} alt={imgMatch[1]} className="max-w-[220px] max-h-[160px] rounded-lg ring-1 ring-white/[0.08] object-cover" loading="lazy" />
+        {imgMatch[1] && <p className="text-[11px] text-zinc-500 mt-1">{imgMatch[1]}</p>}
+      </div>
+    )
     if (line.startsWith("|")) return <p key={i} className="my-0.5 text-zinc-400 font-mono text-[12px]">{line}</p>
     if (line === "") return <div key={i} className="h-3" />
     return <p key={i} className="my-0.5 leading-[1.75]">{inlineMd(line)}</p>
