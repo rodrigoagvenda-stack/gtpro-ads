@@ -686,6 +686,10 @@ export async function getGoogleCampaigns(tenantId: string, datePreset = "last_7d
       campaign.status,
       campaign.advertising_channel_type,
       campaign.bidding_strategy_type,
+      campaign.contains_eu_political_advertising,
+      campaign.geo_target_type_setting.positive_geo_target_type,
+      campaign.network_settings.target_search_network,
+      campaign.network_settings.target_content_network,
       campaign_budget.amount_micros,
       campaign_budget.resource_name,
       metrics.impressions,
@@ -722,6 +726,11 @@ export async function getGoogleCampaigns(tenantId: string, datePreset = "last_7d
       name:         c.name,
       status:       c.status,
       channel_type: c.advertisingChannelType,
+      bidding_strategy_type: c.biddingStrategyType,
+      eu_political_advertising: c.containsEuPoliticalAdvertising,
+      geo_target_type: c.geoTargetTypeSetting?.positiveGeoTargetType ?? null,
+      search_partners: c.networkSettings?.targetSearchNetwork ?? null,
+      display_network: c.networkSettings?.targetContentNetwork ?? null,
       budget:       b ? (b.amountMicros / 1_000_000) : null,
       budget_resource_name: b?.resourceName ?? null,
       impressions:  Number(m?.impressions ?? 0),
@@ -978,6 +987,45 @@ export async function createCallAsset(tenantId: string, countryCode: string, pho
     accessToken, conn.manager_customer_id,
   )
   return { resourceName: assetRn }
+}
+
+export async function createImageAsset(tenantId: string, params: { imageUrl: string; name?: string }) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const imgRes = await fetch(params.imageUrl)
+  if (!imgRes.ok) throw new Error(`Não consegui baixar a imagem (${imgRes.status}): ${params.imageUrl}`)
+  const buf = Buffer.from(await imgRes.arrayBuffer())
+  const data = buf.toString("base64")
+
+  const create: Record<string, any> = { imageAsset: { data } }
+  if (params.name) create.name = params.name
+
+  const res = await gadsPost(
+    `/customers/${conn.customer_id}/assets:mutate`,
+    { operations: [{ create }] },
+    accessToken, conn.manager_customer_id,
+  )
+  const assetRn = res.results?.[0]?.resourceName
+  await gadsPost(
+    `/customers/${conn.customer_id}/customerAssets:mutate`,
+    { operations: [{ create: { asset: assetRn, fieldType: "IMAGE" } }] },
+    accessToken, conn.manager_customer_id,
+  )
+  return { resourceName: assetRn }
+}
+
+// ─── Recomendações: consultar e aplicar automaticamente (ligar/desligar) ──────
+
+export async function getRecommendationSubscriptions(tenantId: string) {
+  const { accessToken, conn } = await getTokens(tenantId)
+  const query = `
+    SELECT recommendation_subscription.recommendation_type, recommendation_subscription.status
+    FROM recommendation_subscription
+  `
+  const data = await gadsPost(`/customers/${conn.customer_id}/googleAds:search`, { query }, accessToken, conn.manager_customer_id)
+  return (data.results ?? []).map((r: any) => ({
+    recommendation_type: r.recommendationSubscription?.recommendationType,
+    status:              r.recommendationSubscription?.status,
+  }))
 }
 
 // ─── Recomendações: aplicar automaticamente (ligar/desligar) ──────────────────
