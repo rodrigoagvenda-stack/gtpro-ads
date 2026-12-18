@@ -1005,9 +1005,11 @@ export async function createImageAsset(tenantId: string, params: { imageUrl: str
     accessToken, conn.manager_customer_id,
   )
   const assetRn = res.results?.[0]?.resourceName
+  // "IMAGE" não existe no AssetFieldTypeEnum — dá "Invalid value ... IMAGE". O valor
+  // genérico pra imagem de marketing no nível da conta é MARKETING_IMAGE.
   await gadsPost(
     `/customers/${conn.customer_id}/customerAssets:mutate`,
-    { operations: [{ create: { asset: assetRn, fieldType: "IMAGE" } }] },
+    { operations: [{ create: { asset: assetRn, fieldType: "MARKETING_IMAGE" } }] },
     accessToken, conn.manager_customer_id,
   )
   return { resourceName: assetRn }
