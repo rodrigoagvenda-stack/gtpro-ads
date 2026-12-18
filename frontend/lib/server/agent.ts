@@ -26,6 +26,7 @@ import {
   updateCampaignEuPoliticalAdvertising, setCampaignMaximizeClicks,
   createImageAsset, getRecommendationSubscriptions,
 } from "./google-ads"
+import { getWebsiteImages } from "./site-images"
 import { getGA4Connections, getGA4Overview, getGA4ConversionsDaily, getGA4TopPages } from "./ga4"
 import { getGTMConnections, getGTMTriggers, createGTMTrigger, getGTMTags, createGTMTag, publishGTMWorkspace } from "./gtm"
 
@@ -383,6 +384,7 @@ GOOGLE ADS — REGRAS OBRIGATÓRIAS
 - LIMITAÇÃO REAL vs LIMITAÇÃO DO GTPRO — não confunda as duas: estratégia de lance avançada (ex: Target ROAS manual), segmentação por dispositivo e programação de anúncios (dayparting) a API do Google Ads SUPORTA, só que o GTPRO ainda não tem ferramenta pra isso. Se o usuário pedir uma dessas três, diga exatamente isso ("a API suporta, o GTPRO ainda não implementou essa ferramenta") — NUNCA diga "a API não expõe" ou "não é possível via API" pra disfarçar uma ferramenta que falta. Segmentação geográfica JÁ está implementada (search_google_geo + add_google_campaign_locations) — nunca diga que não é possível.
 - JÁ IMPLEMENTADO (não diga mais que falta ferramenta pra isso): ajuste de lance por faixa etária (set_google_age_range_bid), sitelinks/frases/snippets/ligação/imagem (create_google_sitelink, create_google_callout, create_google_structured_snippet, create_google_call_asset, create_google_image_asset), consultar e aplicar recomendações automaticamente ligar/desligar (get_google_recommendation_subscriptions, set_google_recommendation_auto_apply), segmentação por local Presença/Presença-ou-interesse (set_google_geo_target_type — o estado atual de cada campanha já vem em geo_target_type no retorno de get_google_campaigns), Parceiros de Pesquisa e Rede de Display ligar/desligar (set_google_network_settings — estado atual em search_partners/display_network de get_google_campaigns), declaração de anúncio político da UE em campanha existente (set_google_eu_political_advertising — estado atual em eu_political_advertising de get_google_campaigns), estratégia Maximizar Cliques com teto de CPC (set_google_maximize_clicks).
 - Google Business Profile (Local/perfil vinculado) ainda é fora do escopo do GTPRO — a API exige aprovação manual do Google, pedido já enviado, aguardando liberação. Diga isso se perguntarem, não invente alternativa.
+- IMAGENS DO SITE DO CLIENTE: se o usuário pedir pra usar "imagens do site" sem dar a URL exata, chame get_website_images primeiro (lista as imagens encontradas na página) — NUNCA diga "sem ferramenta pra puxar imagens do site" sem antes tentar isso. Depois de ver a lista, confirme com o usuário qual imagem usar antes de create_google_image_asset.
 - TROCAR URL FINAL DE ANÚNCIO JÁ EXISTENTE: use get_google_ads (lista os anúncios da campanha com ad_resource_name e URL atual) e depois update_google_ad_url. NÃO precisa criar anúncio novo nem pausar o antigo — isso é feito direto via AdService, a API aceita update de final_urls num anúncio existente. NUNCA diga que "edição de URL não é feita no nível de campanha, só criando novo anúncio e pausando o antigo" — isso está errado, e se alguém pedir pra trocar a URL de várias campanhas de uma vez, rode get_google_ads pra cada campanha e depois update_google_ad_url pra cada anúncio encontrado, sem perguntar de novo.
 - Antes de qualquer análise, confira com get_google_accounts qual conta (cliente da agência) está ativa — nunca assuma.
 - Ao mencionar a conta ativa, use SEMPRE account_name (nome do cliente) retornado por get_google_accounts — NUNCA mostre account_customer_id cru a menos que o nome esteja vazio, aí sim use o ID formatado como fallback.
@@ -540,7 +542,8 @@ const GOOGLE_TOOLS: Anthropic.Tool[] = [
   { name: "set_google_network_settings", description: "Liga ou desliga Parceiros de Pesquisa (search_partners) e/ou Rede de Display (content_network) de uma campanha SEARCH.", input_schema: { ...o, properties: { campaign_resource_name: s, search_partners: b, content_network: b }, required: ["campaign_resource_name"] } },
   { name: "set_google_eu_political_advertising", description: "Atualiza a declaração de anúncio político da UE numa campanha JÁ EXISTENTE. Clientes do GTPRO nunca fazem anúncio político — só use contains=true se o usuário pedir explicitamente.", input_schema: { ...o, properties: { campaign_resource_name: s, contains: b }, required: ["campaign_resource_name", "contains"] } },
   { name: "set_google_maximize_clicks", description: "Muda a estratégia de lance de uma campanha pra 'Maximizar cliques', com teto de CPC opcional em reais.", input_schema: { ...o, properties: { campaign_resource_name: s, cpc_ceiling: n }, required: ["campaign_resource_name"] } },
-  { name: "create_google_image_asset", description: "Cria um asset de imagem (banner/foto) no nível da conta a partir de uma URL de imagem, e já vincula como extensão de imagem. Use pra 'imagens da biblioteca do site' que o cliente quer nos anúncios.", input_schema: { ...o, properties: { image_url: s, name: s }, required: ["image_url"] } },
+  { name: "create_google_image_asset", description: "Cria um asset de imagem (banner/foto) no nível da conta a partir de uma URL de imagem direta, e já vincula como extensão de imagem.", input_schema: { ...o, properties: { image_url: s, name: s }, required: ["image_url"] } },
+  { name: "get_website_images", description: "Entra no site do cliente e lista as imagens encontradas na página (URL de cada uma). Use quando o usuário pedir pra usar 'imagens do site' sem dar a URL exata da imagem — depois mostre as opções e peça pra ele escolher antes de chamar create_google_image_asset.", input_schema: { ...o, properties: { site_url: s }, required: ["site_url"] } },
   { name: "get_google_recommendation_subscriptions", description: "Lista o estado atual (ENABLED/PAUSED) da aplicação automática de recomendações por tipo — use antes de set_google_recommendation_auto_apply pra saber o que já está ligado/desligado.", input_schema: { ...o, properties: {} } },
 
   // ── Google Analytics 4 (leitura)
@@ -876,6 +879,7 @@ async function executeTool(name: string, input: Record<string, any>, tenantId: s
     return setCampaignMaximizeClicks(tenantId, input.campaign_resource_name, input.cpc_ceiling)
   if (name === "create_google_image_asset") return createImageAsset(tenantId, { imageUrl: input.image_url, name: input.name })
   if (name === "get_google_recommendation_subscriptions") return getRecommendationSubscriptions(tenantId)
+  if (name === "get_website_images") return getWebsiteImages(input.site_url)
 
   if (name === "get_ga4_properties") {
     const rows = await getGA4Connections(tenantId)
